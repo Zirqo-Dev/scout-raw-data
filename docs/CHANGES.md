@@ -11,3 +11,10 @@ the owner's approval and a line here.
   /onchain/networks/{network}/pools (20 per page, max 10 pages on non-paid
   plans); assumed identical on api.geckoterminal.com until the first Actions
   run.
+- 2026-12-04 (owner decision): evidence rule, one route only. Rows whose
+  run ts is after a test's registration time in Zirqo-Dev/signal-log's test
+  ledger may count as evidence for that test, read through
+  Zirqo-Dev/signal-log and nowhere else. Every row from before signal-log's
+  go-live (its first live hourly ingest), and anything built from those rows,
+  backfill included, is practice data only and is never evidence. No other
+  repo or hypothesis may use this data as evidence.

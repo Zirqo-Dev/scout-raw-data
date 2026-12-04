@@ -22,7 +22,11 @@ This repo is PUBLIC. Everything in it, including data/, is world-readable.
 - No trading advice anywhere (code, docs, reports).
 - Contract address, not ticker. Never invent or guess an address. Mark anything unverified as UNVERIFIED. Test fixtures use synthetic addresses only.
 - UNIVERSE in scripts/log_base.py changes only with the owner's approval and a dated line in docs/CHANGES.md. Every meta file records the universe it ran with.
-- Data collected here is exploratory. It is never evidence for a hypothesis registered later, in this repo or in any other repo.
+- Data collected here is exploratory. It is never evidence for a hypothesis
+  registered later, in this repo or in any other repo, with one exception
+  (owner, 2026-12-04, docs/CHANGES.md): rows collected after a test is
+  registered may count as evidence for that test through Zirqo-Dev/signal-log;
+  rows from before signal-log's go-live are practice data only.
 
 ## Workflows
 - log.yml is started by cron-job.org via workflow_dispatch, hourly. Do not add a GitHub schedule to it without the owner's approval.

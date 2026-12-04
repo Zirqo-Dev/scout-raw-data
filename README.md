@@ -55,9 +55,10 @@ so a GeckoTerminal outage alerts after three hours too.
 
 ## Why a separate repo
 
-This repo is separate from other projects on purpose. It
-holds raw exploratory data only, and nothing here is evidence for any
-hypothesis registered elsewhere. A future dashboard tab may read
+This repo is separate from other projects on purpose.
+It holds raw exploratory data only. Nothing here is evidence for any
+hypothesis registered elsewhere, except through Zirqo-Dev/signal-log under
+the 2026-12-04 rule in docs/CHANGES.md. A future dashboard tab may read
 `data/base/latest.json`.
 
 ## Tests
