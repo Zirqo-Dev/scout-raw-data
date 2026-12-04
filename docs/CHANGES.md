@@ -18,3 +18,11 @@ the owner's approval and a line here.
   go-live (its first live hourly ingest), and anything built from those rows,
   backfill included, is practice data only and is never evidence. No other
   repo or hypothesis may use this data as evidence.
+- 2026-12-04 (owner decision): new_pools is no longer fixed at pages 1-2.
+  Each run pages it from page 1 (at least 2 pages, at most 10) until a page
+  contains a pool address from the previous run's new pools, comes back
+  short, or fails. trending and top_volume are unchanged. Each meta file
+  records new_paging: pages fetched, why paging stopped, and the
+  pool_created_at span covered. Files before this line used the fixed 2 pages.
+  latest.json's size warning moves from 200 KB to 256 KB, since a 10-page
+  run can reach about 400 rows.

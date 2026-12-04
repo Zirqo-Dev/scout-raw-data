@@ -26,7 +26,14 @@ PAGE1 = {"trending": "trending_p1.json", "top_volume": "top_volume_p1.json",
 ROW_KEYS = {"ts", "network", "pool", "sources", "ranks", "attributes",
             "relationships", "base_token_attr", "quote_token_attr"}
 META_KEYS = {"ts", "script_version", "universe", "calls", "ok", "errors",
-             "pools_written", "duration_s"}
+             "pools_written", "new_paging", "duration_s"}
+NEW_PAGING_KEYS = {"pages", "stop", "overlap", "prev_file", "prev_unreadable",
+                   "prev_new_pools",
+                   "oldest_created_at", "newest_created_at"}
+INC = "&include=base_token,quote_token,dex"
+FIXED = ([f"/networks/base/trending_pools?page={i}{INC}" for i in range(1, 6)]
+         + [f"/networks/base/pools?page={i}&sort=h24_volume_usd_desc{INC}"
+            for i in range(1, 6)])
 LATEST_ROW_KEYS = {"pool", "sources", "base_token_address",
                    "base_token_symbol", "base_token_name", "dex_id",
                    "base_token_price_usd", "reserve_in_usd", "fdv_usd",
@@ -38,12 +45,61 @@ def addr(tag):
     return "0x" + tag.rjust(40, "0")
 
 
+def new_path(page):
+    return f"/networks/base/new_pools?page={page}{INC}"
+
+
 def fixture_get(path):
-    """Page 1 of each source from its fixture, later pages empty."""
+    """Page 1 of each source from its fixture, later pages empty. new_pools
+    page 1 holds two pools, so paging stops short after page 2."""
     for source, page, p in L.universe_calls():
         if p == path:
             return load_fixture(PAGE1[source]) if page == 1 else {"data": []}
+    for page in range(1, L.NEW_MAX_PAGES + 1):
+        if path == new_path(page):
+            return load_fixture("new_p1.json") if page == 1 else {"data": []}
     raise AssertionError("unexpected path %s" % path)
+
+
+def new_page(page, n=20):
+    """A synthetic new_pools page of n pools, addresses 0x...c<page><i>,
+    pool_created_at falling with page and position."""
+    data = []
+    for i in range(n):
+        data.append({"id": "base_" + addr("c%02d%02d" % (page, i)), "type": "pool",
+                     "attributes": {"address": addr("c%02d%02d" % (page, i)),
+                                    "pool_created_at": "2026-10-21T%02d:%02d:00Z"
+                                    % (13 - page, 59 - i)}})
+    return {"data": data}
+
+
+def paging_get(new_pages, fail=(), requested=None):
+    """Fixed sources from fixtures; new_pools page N from new_pages[N] (a full
+    synthetic page when absent); pages in `fail` raise a 503."""
+    def get(path):
+        if requested is not None:
+            requested.append(path)
+        for page in range(1, L.NEW_MAX_PAGES + 1):
+            if path == new_path(page):
+                if page in fail:
+                    raise http_error(503)
+                return new_pages.get(page) or new_page(page)
+        return fixture_get(path)
+    return get
+
+
+def write_prev(out, rel, rows):
+    """A previous run's gz file at out/rel: rows of (address, sources)."""
+    path = out / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        for a, sources in rows:
+            fh.write(json.dumps({"pool": a, "sources": sources}) + "\n")
+    return path
+
+
+def meta_of(out):
+    return json.loads((out / "2026-10-21" / "140509.meta.json").read_text())
 
 
 def http_error(code):
@@ -79,13 +135,18 @@ def merged():
 
 # ------------------------------------------------------------- universe
 
-def test_universe_is_the_twelve_documented_calls():
-    inc = "&include=base_token,quote_token,dex"
-    want = ([f"/networks/base/trending_pools?page={i}{inc}" for i in range(1, 6)]
-            + [f"/networks/base/pools?page={i}&sort=h24_volume_usd_desc{inc}"
-               for i in range(1, 6)]
-            + [f"/networks/base/new_pools?page={i}{inc}" for i in range(1, 3)])
-    assert [p for _, _, p in L.universe_calls()] == want
+def test_fixed_calls_are_trending_then_top_volume():
+    assert [p for _, _, p in L.universe_calls()] == FIXED
+    assert (L.NEW_MIN_PAGES, L.NEW_MAX_PAGES) == (2, 10)
+
+
+def test_new_pools_is_fetched_last_and_universe_lists_calls_made(run):
+    _, out = run(paging_get({3: new_page(3, 5)}))
+    meta = meta_of(out)
+    assert [u["path"] for u in meta["universe"]] == FIXED + [new_path(i) for i in (1, 2, 3)]
+    assert [(u["source"], u["page"]) for u in meta["universe"][10:]] == [
+        ("new", 1), ("new", 2), ("new", 3)]
+    assert meta["calls"] == 13 and meta["ok"] == 13
 
 
 # ------------------------------------------------------------- parsing
@@ -161,8 +222,13 @@ def test_run_writes_gz_meta_and_latest(run):
     assert meta["ts"] == TS
     assert meta["calls"] == 12 and meta["ok"] == 12 and meta["errors"] == {}
     assert meta["pools_written"] == 4
-    assert [u["path"] for u in meta["universe"]] == [p for _, _, p in L.universe_calls()]
+    assert [u["path"] for u in meta["universe"]] == FIXED + [new_path(1), new_path(2)]
     assert meta["script_version"] == L.script_version()
+    # new_pools page 1 holds two pools: page 2 is still fetched, then short
+    assert meta["new_paging"] == {
+        "pages": 2, "stop": "short", "overlap": False, "prev_file": None,
+        "prev_unreadable": None, "prev_new_pools": 0, "oldest_created_at": "2026-10-20T08:00:00Z",
+        "newest_created_at": "2026-10-20T08:00:00Z"}
 
     latest = json.loads((out / "latest.json").read_text())
     assert set(latest) == {"generated_at", "network", "pools_written", "rows"}
@@ -190,13 +256,14 @@ def test_latest_rows_hold_only_the_listed_fields_copied_as_is(run):
     assert all(d[k] is None for k in LATEST_ROW_KEYS - {"pool", "sources", "dex_id"})
 
 
-def test_latest_stays_under_200kb_at_full_universe():
-    # 12 pages of 20, no overlap: the most rows a run can produce.
+def test_latest_stays_under_256kb_at_full_universe():
+    # 20 pages of 20 (5 + 5 + new_pools at its cap of 10), no overlap: the
+    # most rows a run can produce.
     item = load_fixture("trending_p1.json")["data"][0]
     tok = load_fixture("trending_p1.json")["included"][0]
     tok["attributes"]["name"] = "N" * 60
     pages = []
-    for n in range(12):
+    for n in range(20):
         data = []
         for i in range(20):
             it = json.loads(json.dumps(item))
@@ -204,10 +271,11 @@ def test_latest_stays_under_200kb_at_full_universe():
             data.append(it)
         pages.append(("trending", n + 1, {"data": data, "included": [tok]}))
     rows = L.merge(pages, TS)
-    assert len(rows) == 240
-    body = json.dumps({"generated_at": TS, "network": "base", "pools_written": 240,
+    assert len(rows) == 400
+    body = json.dumps({"generated_at": TS, "network": "base", "pools_written": 400,
                        "rows": [L.latest_row(r) for r in rows]},
                       separators=(",", ":"))
+    assert L.LATEST_MAX_BYTES == 256 * 1024
     assert len(body.encode()) < L.LATEST_MAX_BYTES
 
 
@@ -232,6 +300,169 @@ def test_partial_failure_is_recorded_and_exits_zero(run):
     assert code == 0
     assert meta["ok"] == 10 and meta["errors"] == {"429": 2}
     assert meta["pools_written"] == 3
+    assert meta["new_paging"]["pages"] == 2 and meta["new_paging"]["stop"] == "error"
+    assert meta["new_paging"]["oldest_created_at"] is None
+    assert meta["new_paging"]["newest_created_at"] is None
+
+
+# ------------------------------------------------------------- new_pools paging
+
+def test_stop_overlap(run, tmp_path):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-21/130509.jsonl.gz",
+               [(addr("c0305").upper().replace("0X", "0x"), ["trending", "new"]),
+                (addr("c0001"), ["new"])])
+    requested = []
+    code, _ = run(paging_get({}, requested=requested))
+    meta = meta_of(out)
+    assert code == 0
+    assert meta["new_paging"]["pages"] == 3 and meta["new_paging"]["stop"] == "overlap"
+    assert meta["new_paging"]["overlap"] is True
+    assert meta["new_paging"]["prev_new_pools"] == 2
+    assert new_path(4) not in requested
+    assert meta["calls"] == 13 and meta["ok"] == 13
+
+
+def test_overlap_on_page_one_still_fetches_page_two(run, tmp_path):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-21/130509.jsonl.gz", [(addr("c0103"), ["new"])])
+    requested = []
+    run(paging_get({}, requested=requested))
+    paging = meta_of(out)["new_paging"]
+    assert paging["pages"] == 2 and paging["stop"] == "overlap" and paging["overlap"]
+    assert requested[-2:] == [new_path(1), new_path(2)]
+
+
+def test_stop_short(run, tmp_path):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-21/130509.jsonl.gz", [(addr("dead"), ["new"])])
+    run(paging_get({4: new_page(4, 19)}))
+    meta = meta_of(out)
+    assert meta["new_paging"]["pages"] == 4 and meta["new_paging"]["stop"] == "short"
+    assert meta["new_paging"]["overlap"] is False
+    assert meta["calls"] == 14 and meta["ok"] == 14
+
+
+def test_stop_short_without_previous_run_is_short(run, tmp_path):
+    run(paging_get({3: {"data": []}}))
+    paging = meta_of(tmp_path / "base")["new_paging"]
+    assert paging["pages"] == 3 and paging["stop"] == "short"
+    assert paging["prev_file"] is None
+
+
+def test_stop_error(run, tmp_path):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-21/130509.jsonl.gz", [(addr("dead"), ["new"])])
+    requested = []
+    code, _ = run(paging_get({}, fail={3}, requested=requested))
+    meta = meta_of(out)
+    assert code == 0
+    assert meta["new_paging"]["pages"] == 3 and meta["new_paging"]["stop"] == "error"
+    assert meta["errors"] == {"503": 1}
+    assert meta["calls"] == 13 and meta["ok"] == 12
+    assert requested[-1] == new_path(3)
+
+
+def test_error_on_page_one_still_fetches_page_two(run, tmp_path):
+    requested = []
+    run(paging_get({}, fail={1}, requested=requested))
+    meta = meta_of(tmp_path / "base")
+    assert meta["new_paging"]["pages"] == 2 and meta["new_paging"]["stop"] == "error"
+    assert requested[-1] == new_path(2)
+    assert meta["calls"] == 12 and meta["ok"] == 11
+
+
+def test_stop_cap(run, tmp_path, sleeps):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-21/130509.jsonl.gz", [(addr("dead"), ["new"])])
+    run(paging_get({}))
+    meta = meta_of(out)
+    assert meta["new_paging"]["pages"] == 10 and meta["new_paging"]["stop"] == "cap"
+    assert meta["calls"] == 20 and meta["ok"] == 20
+    # b01..b03 from the fixed fixtures, 200 synthetic new pools
+    assert meta["pools_written"] == 3 + 200
+    assert sleeps == [2.5] * 19
+
+
+def test_stop_no_previous(run, tmp_path):
+    run(paging_get({}))
+    meta = meta_of(tmp_path / "base")
+    assert meta["new_paging"] == {
+        "pages": 10, "stop": "no_previous", "overlap": False, "prev_file": None,
+        "prev_unreadable": None, "prev_new_pools": 0, "oldest_created_at": "2026-10-21T03:40:00Z",
+        "newest_created_at": "2026-10-21T12:59:00Z"}
+    assert meta["calls"] == 20
+
+
+def test_unreadable_previous_run_is_no_previous(run, tmp_path):
+    out = tmp_path / "base"
+    bad = out / "2026-10-21" / "130509.jsonl.gz"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"not gzip")
+    run(paging_get({}))
+    paging = meta_of(out)["new_paging"]
+    assert paging["stop"] == "no_previous" and paging["pages"] == 10
+    assert paging["prev_file"] is None
+    assert paging["prev_unreadable"] == str(bad)
+    assert paging["prev_new_pools"] == 0
+
+
+def test_readable_previous_run_has_no_prev_unreadable(run, tmp_path):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-21/120000.jsonl.gz", [(addr("dead"), ["new"])])
+    run(paging_get({}))
+    assert meta_of(out)["new_paging"]["prev_unreadable"] is None
+
+
+def test_previous_run_is_newest_earlier_file_and_counts_only_new(tmp_path):
+    out = tmp_path / "base"
+    write_prev(out, "2026-10-20/235959.jsonl.gz", [(addr("1"), ["new"])])
+    want = write_prev(out, "2026-10-21/130509.jsonl.gz",
+                      [(addr("2"), ["new"]), (addr("3"), ["trending"]),
+                       (addr("4"), ["top_volume", "new"])])
+    write_prev(out, "2026-10-21/150000.jsonl.gz", [(addr("5"), ["new"])])
+    own = str(out / "2026-10-21" / "140509.jsonl.gz")
+    path, addrs, bad = L.previous_run(str(out), own)
+    assert path == str(want) and bad is None
+    assert addrs == {addr("2"), addr("4")}
+    assert L.previous_run(str(tmp_path / "missing"), own) == (None, None, None)
+
+
+def test_prev_file_is_recorded_as_given_outside_the_repo(run, tmp_path):
+    out = tmp_path / "base"
+    p = write_prev(out, "2026-10-21/130509.jsonl.gz", [(addr("c0201"), ["new"])])
+    run(paging_get({}))
+    assert meta_of(out)["new_paging"]["prev_file"] == str(p)
+
+
+def test_created_span_picks_by_parsed_time_and_keeps_raw_strings():
+    def row(created, sources=("new",)):
+        return {"sources": list(sources),
+                "attributes": {"pool_created_at": created}}
+    rows = [row("2026-10-21T10:00:00Z"),
+            row("2026-10-21T09:30:00+00:00"),
+            row("2026-10-21T12:00:00.123Z"),
+            row("2026-10-21T13:00:00+02:00"),       # 11:00 UTC
+            row("not a time"), row(None), row(12345),
+            row("2026-10-22T00:00:00Z", sources=("trending",))]
+    assert L.created_span(rows) == ("2026-10-21T09:30:00+00:00",
+                                    "2026-10-21T12:00:00.123Z")
+    assert L.created_span([row("garbage")]) == (None, None)
+    assert L.created_span([]) == (None, None)
+
+
+def test_repo_path_is_relative_to_the_repo_root():
+    p = os.path.join(L.ROOT, "data", "base", "2026-10-21", "130509.jsonl.gz")
+    assert L.repo_path(p) == "data/base/2026-10-21/130509.jsonl.gz"
+
+
+def test_new_pools_ranks_continue_across_pages(run, tmp_path):
+    run(paging_get({3: new_page(3, 5)}))
+    rows = {r["pool"]: r for r in read_gz(tmp_path / "base" / "2026-10-21" / "140509.jsonl.gz")}
+    assert rows[addr("c0100")]["ranks"] == {"new": 1}
+    assert rows[addr("c0219")]["ranks"] == {"new": 40}
+    assert rows[addr("c0300")]["ranks"] == {"new": 41}
+    assert rows[addr("c0304")]["ranks"] == {"new": 45}
 
 
 # ------------------------------------------------------------- all fail

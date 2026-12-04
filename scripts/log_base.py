@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
 """Log raw GeckoTerminal pool snapshots for Base. Raw only.
 
-One run fetches a fixed universe of pool-list pages, dedupes the pools by
+One run fetches the universe of pool-list pages, dedupes the pools by
 address and writes them as they came: the pool's attributes verbatim, the ids
 it points at, and the included token objects verbatim. Nothing is scored,
 tiered, filtered or derived. Anything that wants a number computed from these
 rows computes it downstream, from the files, where it can be redone.
+
+The universe: trending_pools pages 1-5 and pools (by 24h volume) pages 1-5,
+fixed, then new_pools last. new_pools is paged from page 1, at least 2 pages
+and at most 10. After each page from page 2 on, paging stops at the first of:
+  overlap      a pool address on any new_pools page so far (compared
+               lower-case) is among the previous run's rows whose sources
+               include "new"
+  short        the page returned fewer than 20 pools
+  error        the page failed after get()'s retries
+  cap          page 10 was fetched
+  no_previous  page 10 was fetched and there was no readable previous run
+A page-1 overlap, short page or error is recorded and stops paging after page
+2. The previous run is the newest data/base/YYYY-MM-DD/HHMMSS.jsonl.gz on disk
+earlier than this run's own file, read from disk. Address overlap only: no
+rule uses pool_created_at or list order.
 
 Per run:
   data/base/YYYY-MM-DD/HHMMSS.jsonl.gz   one row per pool, never rewritten
@@ -38,29 +53,46 @@ OUT_DIR = "data/base"
 # The universe. Changing it changes what every later file means, so it moves
 # only with the owner's approval and a dated line in docs/CHANGES.md.
 #
+# trending and top_volume fetch a fixed number of pages, first. new fetches
+# between NEW_MIN_PAGES and NEW_MAX_PAGES pages, last, and stops at the first
+# page (from page 2 on) that overlaps the previous run's new pools, comes back
+# short, or fails; see the module docstring and fetch_new().
+#
 # UNVERIFIED: sort=h24_volume_usd_desc on /pools. A sibling project never calls
 # /pools, and neither the API nor its docs were reachable from the authoring
 # environment. If the value is rejected, the meta file's errors will show a
 # 4xx for those five calls on the first run.
 UNIVERSE = (
-    # (source, path, pages, extra query)
-    ("trending",   f"/networks/{NETWORK}/trending_pools", 5, ""),
-    ("top_volume", f"/networks/{NETWORK}/pools",          5, "&sort=h24_volume_usd_desc"),
-    ("new",        f"/networks/{NETWORK}/new_pools",      2, ""),
+    # (source, path, pages, extra query); pages is (min, max) for new
+    ("trending",   f"/networks/{NETWORK}/trending_pools", 5,       ""),
+    ("top_volume", f"/networks/{NETWORK}/pools",          5,       "&sort=h24_volume_usd_desc"),
+    ("new",        f"/networks/{NETWORK}/new_pools",      (2, 10), ""),
 )
+NEW_SOURCE = "new"
+NEW_MIN_PAGES, NEW_MAX_PAGES = UNIVERSE[2][2]
 
 # GeckoTerminal's page size. A rank is (page - 1) * PAGE_SIZE + position, so
 # a failed page leaves a gap in the ranks rather than shifting every later
 # pool up by twenty.
 PAGE_SIZE = 20
 
-LATEST_MAX_BYTES = 200 * 1024
+LATEST_MAX_BYTES = 256 * 1024   # warn-only; a 10-page new_pools run can reach ~400 rows
+
+
+def call_path(source, page):
+    """The request path for one page of one source."""
+    for s, path, _, extra in UNIVERSE:
+        if s == source:
+            return f"{path}?page={page}{extra}&include={INCLUDE}"
+    raise KeyError(source)
 
 
 def universe_calls():
-    """-> [(source, page, path)] in the order they are fetched."""
-    return [(source, page, f"{path}?page={page}{extra}&include={INCLUDE}")
-            for source, path, pages, extra in UNIVERSE
+    """-> [(source, page, path)] for the fixed sources, in fetch order.
+    new_pools is not listed: its pages are decided while fetching."""
+    return [(source, page, call_path(source, page))
+            for source, _, pages, _ in UNIVERSE
+            if isinstance(pages, int)
             for page in range(1, pages + 1)]
 
 
@@ -189,6 +221,120 @@ def latest_row(row):
     }
 
 
+# ------------------------------------------------------------- new_pools paging
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def repo_path(path):
+    """path relative to the repo root when it lies inside it, else as given."""
+    rel = os.path.relpath(os.path.abspath(path), ROOT)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return path
+    return rel.replace(os.sep, "/")
+
+
+def previous_run(out_dir, own_gz):
+    """-> (path, {lower-case address}, unreadable) for the newest run file on
+    disk that is earlier than own_gz, the addresses being its rows whose
+    sources include "new".
+
+    (None, None, None) when there is no such file; (None, None, path) when
+    the newest one exists but cannot be read. Paths are
+    YYYY-MM-DD/HHMMSS.jsonl.gz under out_dir, so they sort chronologically.
+    """
+    own = os.path.relpath(own_gz, out_dir).replace(os.sep, "/")
+    try:
+        found = []
+        for day in os.listdir(out_dir):
+            d = os.path.join(out_dir, day)
+            if not os.path.isdir(d):
+                continue
+            for name in os.listdir(d):
+                rel = f"{day}/{name}"
+                if name.endswith(".jsonl.gz") and rel < own:
+                    found.append(rel)
+    except OSError as e:
+        print(f"WARN cannot list {out_dir}: {type(e).__name__}: {e}")
+        return None, None, None
+    if not found:
+        return None, None, None
+    path = os.path.join(out_dir, *max(found).split("/"))
+    try:
+        addrs = set()
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                row = json.loads(line)
+                if NEW_SOURCE in (row.get("sources") or []):
+                    addrs.add(row["pool"].lower())
+        return path, addrs, None
+    except Exception as e:
+        print(f"WARN previous run {path} not readable: {type(e).__name__}: {e}")
+        return None, None, path
+
+
+def page_addresses(payload):
+    return {a.lower() for a in map(pool_address, payload.get("data") or [])
+            if isinstance(a, str) and a}
+
+
+def fetch_new(fetch, prev_addrs):
+    """Page new_pools from page 1 until the stop rule fires.
+
+    `fetch(source, page)` returns the payload, or None when the page failed.
+    `prev_addrs` is the previous run's new pool addresses, None when there is
+    no readable previous run. -> (pages, stop, overlap).
+    """
+    overlap = short = error = False
+    for page in range(1, NEW_MAX_PAGES + 1):
+        payload = fetch(NEW_SOURCE, page)
+        if payload is None:
+            error = True
+        else:
+            if prev_addrs and page_addresses(payload) & prev_addrs:
+                overlap = True
+            if len(payload.get("data") or []) < PAGE_SIZE:
+                short = True
+        if page < NEW_MIN_PAGES:
+            continue           # page-1 findings stop paging after page 2
+        if overlap:
+            return page, "overlap", overlap
+        if short:
+            return page, "short", overlap
+        if error:
+            return page, "error", overlap
+        if page == NEW_MAX_PAGES:
+            return page, "cap" if prev_addrs is not None else "no_previous", overlap
+
+
+def parse_ts(value):
+    """An ISO 8601 timestamp ("Z" allowed) as an aware datetime, None when it
+    does not parse. A value without an offset is taken as UTC."""
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def created_span(rows):
+    """(oldest, newest) pool_created_at over the rows whose sources include
+    "new", chosen by parsed time and returned as the raw strings; values that
+    do not parse are skipped. (None, None) when none parse."""
+    vals = []
+    for r in rows:
+        if NEW_SOURCE in r["sources"]:
+            raw = (r.get("attributes") or {}).get("pool_created_at")
+            dt = parse_ts(raw)
+            if dt is not None:
+                vals.append((dt, raw))
+    if not vals:
+        return None, None
+    return min(vals, key=lambda v: v[0])[1], max(vals, key=lambda v: v[0])[1]
+
+
 # ------------------------------------------------------------- writing
 
 def write_rows(path, rows):
@@ -211,26 +357,36 @@ def main(out_dir=OUT_DIR, now=None):
     start = time.monotonic()
     now = now or datetime.now(timezone.utc)
     ts = now.isoformat(timespec="seconds")
-    calls = universe_calls()
+    day = os.path.join(out_dir, now.strftime("%Y-%m-%d"))
+    stem = os.path.join(day, now.strftime("%H%M%S"))
+    prev_path, prev_addrs, prev_bad = previous_run(out_dir, stem + ".jsonl.gz")
 
-    pages, errors, ok = [], {}, 0
-    for n, (source, page, path) in enumerate(calls):
-        if n:
+    calls, pages, errors = [], [], {}
+
+    def fetch(source, page):
+        path = call_path(source, page)
+        if calls:
             time.sleep(SPACING_S)
+        calls.append((source, page, path))
         try:
             payload = get(path)
         except Exception as e:
             key = error_key(e)
             errors[key] = errors.get(key, 0) + 1
             print(f"WARN {path}: {type(e).__name__}: {e}")
-            continue
-        ok += 1
-        pages.append((source, page, payload if isinstance(payload, dict) else {}))
+            return None
+        payload = payload if isinstance(payload, dict) else {}
+        pages.append((source, page, payload))
+        return payload
+
+    for source, page, _ in universe_calls():
+        fetch(source, page)
+    new_pages, stop, overlap = fetch_new(fetch, prev_addrs)
+    ok = len(pages)
 
     rows = merge(pages, ts)
-    day = os.path.join(out_dir, now.strftime("%Y-%m-%d"))
+    oldest, newest = created_span(rows)
     os.makedirs(day, exist_ok=True)
-    stem = os.path.join(day, now.strftime("%H%M%S"))
 
     if ok:
         write_rows(stem + ".jsonl.gz", rows)
@@ -252,12 +408,22 @@ def main(out_dir=OUT_DIR, now=None):
         "ok": ok,
         "errors": errors,
         "pools_written": len(rows) if ok else 0,
+        "new_paging": {
+            "pages": new_pages,
+            "stop": stop,
+            "overlap": overlap,
+            "prev_file": repo_path(prev_path) if prev_path else None,
+            "prev_unreadable": repo_path(prev_bad) if prev_bad else None,
+            "prev_new_pools": len(prev_addrs) if prev_addrs else 0,
+            "oldest_created_at": oldest,
+            "newest_created_at": newest,
+        },
         "duration_s": round(time.monotonic() - start, 1),
     }
     write_json(stem + ".meta.json", meta, indent=2)
 
     print(f"{ok}/{len(calls)} calls ok, {meta['pools_written']} pools, "
-          f"errors {errors or 'none'}")
+          f"errors {errors or 'none'}; new_pools {new_pages} pages, stop {stop}")
     if not ok:
         print("every call failed")
         return 1

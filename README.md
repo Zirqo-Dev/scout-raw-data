@@ -9,8 +9,9 @@ Powered by [CoinGecko](https://www.coingecko.com) · on-chain data from [GeckoTe
 
 ## Universe
 
-Fixed in `UNIVERSE` in `scripts/log_base.py` and recorded in every meta file.
-All calls go to `https://api.geckoterminal.com/api/v2` with
+`trending` and `top_volume` are fixed in `UNIVERSE` in `scripts/log_base.py`;
+`new_pools` is paged until it overlaps the previous run (min 2, max 10, see
+the table). Recorded in every meta file. All calls go to `https://api.geckoterminal.com/api/v2` with
 `include=base_token,quote_token,dex`, no API key, 2.5 s apart, retrying 429
 and 5xx with backoff.
 
@@ -18,7 +19,7 @@ and 5xx with backoff.
 |--------------|--------------------------------------------------------------|-------|
 | `trending`   | `/networks/base/trending_pools?page=N`                       | 1-5   |
 | `top_volume` | `/networks/base/pools?page=N&sort=h24_volume_usd_desc`       | 1-5   |
-| `new`        | `/networks/base/new_pools?page=N`                            | 1-2   |
+| `new`        | `/networks/base/new_pools?page=N`                            | 1-N until it overlaps the previous run (min 2, max 10) |
 
 Pools are deduped by address across sources. A pool's row lists every source
 it appeared in and its rank in each (rank = (page - 1) * 20 + position).
@@ -28,7 +29,7 @@ Changes to the universe are logged in `docs/CHANGES.md`.
 
 ```
 data/base/YYYY-MM-DD/HHMMSS.jsonl.gz   one row per pool, one file per run, never rewritten
-data/base/YYYY-MM-DD/HHMMSS.meta.json  ts, script_version, universe, calls, ok, errors, pools_written, duration_s
+data/base/YYYY-MM-DD/HHMMSS.meta.json  ts, script_version, universe, calls, ok, errors, pools_written, new_paging, duration_s
 data/base/latest.json                  overwritten each run: a small subset of fields per pool
 ```
 
