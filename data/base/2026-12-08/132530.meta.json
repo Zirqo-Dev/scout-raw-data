@@ -1,0 +1,101 @@
+{
+  "ts": "2026-12-08T13:25:30+00:00",
+  "script_version": "cb62a5e0fca350a8a8277a225e4f00d77adddfcd",
+  "universe": [
+    {
+      "source": "trending",
+      "page": 1,
+      "path": "/networks/base/trending_pools?page=1&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "trending",
+      "page": 2,
+      "path": "/networks/base/trending_pools?page=2&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "trending",
+      "page": 3,
+      "path": "/networks/base/trending_pools?page=3&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "trending",
+      "page": 4,
+      "path": "/networks/base/trending_pools?page=4&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "trending",
+      "page": 5,
+      "path": "/networks/base/trending_pools?page=5&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "top_volume",
+      "page": 1,
+      "path": "/networks/base/pools?page=1&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "top_volume",
+      "page": 2,
+      "path": "/networks/base/pools?page=2&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "top_volume",
+      "page": 3,
+      "path": "/networks/base/pools?page=3&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "top_volume",
+      "page": 4,
+      "path": "/networks/base/pools?page=4&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "top_volume",
+      "page": 5,
+      "path": "/networks/base/pools?page=5&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "new",
+      "page": 1,
+      "path": "/networks/base/new_pools?page=1&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "new",
+      "page": 2,
+      "path": "/networks/base/new_pools?page=2&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "new",
+      "page": 3,
+      "path": "/networks/base/new_pools?page=3&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "new",
+      "page": 4,
+      "path": "/networks/base/new_pools?page=4&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "new",
+      "page": 5,
+      "path": "/networks/base/new_pools?page=5&include=base_token,quote_token,dex"
+    },
+    {
+      "source": "new",
+      "page": 6,
+      "path": "/networks/base/new_pools?page=6&include=base_token,quote_token,dex"
+    }
+  ],
+  "calls": 16,
+  "ok": 16,
+  "errors": {},
+  "pools_written": 273,
+  "new_paging": {
+    "pages": 6,
+    "stop": "overlap",
+    "overlap": true,
+    "prev_file": "data/base/2026-12-08/122523.jsonl.gz",
+    "prev_unreadable": null,
+    "prev_new_pools": 174,
+    "oldest_created_at": "2026-12-08T12:13:12Z",
+    "newest_created_at": "2026-12-08T13:24:42Z"
+  },
+  "duration_s": 161.8
+}
